@@ -1,41 +1,70 @@
 pipeline {
-  agent any
+    agent any
 
-  stages {
-      stage('Build') {
-      agent {
-        docker { image 'django:latest' }
-      }
-      steps {
-            // Run the Django server in the foreground
-            sh 'python3 manage.py' 
-            echo 'Django server started. Proceeding to next stage...'
-      }
-    }
-
-    stage('Deploy') {
-      steps {
-        // Build the image
-        sh 'docker build -t todo .'
-        
-        // Run the container with a specific name (e.g., 'todo_container')
-        sh 'docker run -d -p 8100:8000 --name todo_container todo'
-      }
-      post {
-        always {
-          echo 'Waiting for 2 minutes before stopping and deleting containers...'
-          // Sleep for 2 minutes before stopping and deleting containers
-          sleep 120
-
-          // Stop the container using its name
-          echo 'Stopping container...'
-          sh 'docker stop todo_container'
-
-          // Remove the container
-          echo 'Removing container...'
-          sh 'docker rm todo_container'
+    stages {
+        stage('Code Checkout') {
+            steps {
+                script {
+                    def scmVars = checkout scm
+                    env.CURRENT_BRANCH = scmVars.GIT_BRANCH
+                }
+                sh '''
+                    echo "Repository name : $(basename -s .git $(git config --get remote.origin.url))"
+                    echo "Remote URL      : $(git config --get remote.origin.url)"
+                '''
+                echo "Current Git branch: ${env.CURRENT_BRANCH}"
+                sh 'echo "Files and directories in the workspace:" && ls -la'
+            }
         }
-      }
+
+        stage('Build') {
+            agent {
+                docker {
+                    image 'python:3.9-slim'
+                    args '-e HOME=/tmp'
+                }
+            }
+            steps {
+                sh 'python3 --version'
+                sh 'pip install django==3.2'
+                sh 'python3 manage.py check'
+                echo 'Django project checked inside the Docker build agent.'
+            }
+        }
+
+        stage('Deploy') {
+            when {
+                expression { env.CURRENT_BRANCH == 'origin/develop' }
+            }
+            steps {
+                sh 'docker rm -f todo_container1 todo_container2 || true'
+                sh 'docker buildd -t todo .'
+                sh 'docker run -d -p 8000:8000 --name todo_container1 todo'
+                sh 'docker run -d -p 8001:8000 --name todo_container2 todo'
+                sh 'docker ps --filter "name=todo_container"'
+            }
+            post {
+                always {
+                    echo 'Waiting for 30 seconds before stopping and deleting containers...'
+                    sleep 30
+                    echo 'Stopping containers...'
+                    sh 'docker stop todo_container1 todo_container2 || true'
+                    echo 'Removing containers...'
+                    sh 'docker rm todo_container1 todo_container2 || true'
+                }
+            }
+        }
     }
-  }
+
+    post {
+        success {
+            echo 'Pipeline executed successfully'
+        }
+        failure {
+            echo 'Pipeline execution failed'
+        }
+        always {
+            echo 'Pipeline execution completed'
+        }
+    }
 }
